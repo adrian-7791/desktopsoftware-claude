@@ -8,6 +8,8 @@
 //! the UI never has to guess whether `0` means "idle" or "no sensor".
 
 pub mod afterburner;
+#[cfg(windows)]
+pub mod amd;
 pub mod cpu_clock;
 pub mod disk;
 pub mod frames;
@@ -64,12 +66,11 @@ impl GpuProvider for NoGpuProvider {
 /// Whether the driver has brought a library that knows the card, without loading
 /// it.
 pub fn has_vendor_library() -> bool {
-    cfg!(feature = "nvidia")
-        && std::env::var_os("SystemRoot").is_some_and(|root| {
-            std::path::Path::new(&root)
-                .join(r"System32\nvml.dll")
-                .is_file()
-        })
+    std::env::var_os("SystemRoot").is_some_and(|root| {
+        let system = std::path::Path::new(&root).join("System32");
+        (cfg!(feature = "nvidia") && system.join("nvml.dll").is_file())
+            || system.join("atiadlxx.dll").is_file()
+    })
 }
 
 /// Builds the best GPU provider available on this machine.
@@ -78,7 +79,11 @@ pub fn default_gpu_provider() -> Box<dyn GpuProvider> {
     if let Some(provider) = gpu::NvidiaGpuProvider::init() {
         return Box::new(provider);
     }
+    #[cfg(windows)]
+    if let Some(provider) = amd::AmdGpuProvider::init() {
+        return Box::new(provider);
+    }
     Box::new(NoGpuProvider::new(
-        "Requires an NVIDIA GPU with driver support; other vendors are not reported by stock Windows",
+        "Requires an NVIDIA or AMD GPU with driver support; other vendors are not reported by stock Windows",
     ))
 }

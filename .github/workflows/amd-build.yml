@@ -1,0 +1,23 @@
+name: amd-build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: cargo build --release --locked --features custom-protocol
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-amd
+          path: target/release/windows-all-in-one-utility.exe
