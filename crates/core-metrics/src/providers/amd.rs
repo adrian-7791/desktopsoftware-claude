@@ -19,6 +19,11 @@ type Count = unsafe extern "C" fn(Context, *mut i32) -> i32;
 type Query = unsafe extern "C" fn(Context, i32, *mut PmLog) -> i32;
 type Used = unsafe extern "C" fn(Context, i32, *mut i32) -> i32;
 type Memory = unsafe extern "C" fn(Context, i32, *mut MemoryInfo) -> i32;
+type Info = unsafe extern "C" fn(Context, i32, *mut i32, *mut *const u8) -> i32;
+
+/// Where `strAdapterName` starts in `AdapterInfo`, and how long it is.
+const NAME_AT: usize = 280;
+const NAME_LENGTH: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -49,7 +54,7 @@ const FAN_PERCENT: usize = 15;
 const GFX_ACTIVITY: usize = 19;
 const ASIC_POWER: usize = 23;
 
-/// Only used by ADL for lists it returns; none of those are asked for.
+/// Used by ADL for the lists it returns. They are asked for once, so are kept.
 unsafe extern "system" fn alloc(size: i32) -> *mut c_void {
     Box::leak(vec![0u64; (size.max(0) as usize).div_ceil(8)].into_boxed_slice())
         .as_mut_ptr()
@@ -62,6 +67,7 @@ pub struct AmdGpuProvider {
     query: Query,
     used: Option<Used>,
     total_mb: Option<u64>,
+    name: String,
 }
 
 // SAFETY: the context is only used through `&mut self`.
@@ -103,12 +109,29 @@ impl AmdGpuProvider {
                 let mut info: MemoryInfo = std::mem::zeroed();
                 (info_of(context, adapter, &mut info) == 0).then(|| info.size as u64 / (1024 * 1024))
             });
+            let name = find(c"ADL2_Adapter_AdapterInfoX3_Get")
+                .and_then(|f| {
+                    let info_of = std::mem::transmute::<_, Info>(f);
+                    let mut count = 0;
+                    let mut info: *const u8 = std::ptr::null();
+                    if info_of(context, adapter, &mut count, &mut info) != 0
+                        || count < 1
+                        || info.is_null()
+                    {
+                        return None;
+                    }
+                    let bytes = std::slice::from_raw_parts(info.add(NAME_AT), NAME_LENGTH);
+                    let name = CStr::from_bytes_until_nul(bytes).ok()?.to_string_lossy();
+                    (!name.trim().is_empty()).then(|| name.trim().to_owned())
+                })
+                .unwrap_or_else(|| "AMD Radeon".to_owned());
             Some(Self {
                 context,
                 adapter,
                 query,
                 used,
                 total_mb,
+                name,
             })
         }
     }
@@ -139,7 +162,7 @@ impl GpuProvider for AmdGpuProvider {
             )
         }
         GpuSnapshot {
-            name: "AMD Radeon".to_owned(),
+            name: self.name.clone(),
             usage_percent: metric(read(GFX_ACTIVITY).map(|v| v as f32)),
             temperature_c: metric(read(EDGE_TEMPERATURE).map(|v| v as f32)),
             power_watts: metric(read(ASIC_POWER).map(|v| v as f32)),
